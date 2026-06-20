@@ -1,0 +1,319 @@
+import React, { useState, useRef } from 'react';
+import {
+  FileText, Download, Search, Printer, Eye, Filter,
+  CheckCircle, XCircle, RotateCcw, Building2, Zap, Calendar, CreditCard
+} from 'lucide-react';
+import { usePaymentStore } from '../../store/paymentStore';
+import { useAuthStore } from '../../store/authStore';
+import { Badge } from '../../components/ui/Badge';
+import { Modal } from '../../components/ui/Modal';
+import { Button } from '../../components/ui/Button';
+import { Transaction, CURRENCIES, Currency } from '../../types';
+import { formatCurrency, formatDate, copyToClipboard } from '../../utils/helpers';
+import toast from 'react-hot-toast';
+
+const STATUS_VARIANT: Record<string, 'success' | 'danger' | 'warning' | 'neutral'> = {
+  success: 'success', failed: 'danger', pending: 'warning', refunded: 'neutral',
+};
+
+const Receipt: React.FC<{ txn: Transaction; company: string; userName: string }> = ({ txn, company }) => {
+  const currency = CURRENCIES[txn.currency as Currency];
+  const isSuccess = txn.status === 'success' || txn.status === 'refunded';
+
+  return (
+    <div className="bg-white font-sans max-w-lg mx-auto" style={{ fontFamily: 'system-ui, sans-serif' }}>
+      {/* Header */}
+      <div className="bg-gradient-to-r from-violet-600 to-purple-700 px-8 py-6 text-white">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center">
+              <Zap className="w-5 h-5 text-white" />
+            </div>
+            <div>
+              <h1 className="font-black text-xl">PayMock</h1>
+              <p className="text-violet-200 text-xs">Payment Receipt</p>
+            </div>
+          </div>
+          <div className="text-right">
+            <p className="text-violet-200 text-xs">Receipt No.</p>
+            <p className="font-mono font-bold text-sm">{txn.transactionId.slice(-10)}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Status Banner */}
+      <div className={`px-8 py-3 flex items-center gap-2 ${
+        isSuccess ? 'bg-emerald-50' : 'bg-red-50'
+      }`}>
+        {isSuccess
+          ? <CheckCircle className="w-4 h-4 text-emerald-600" />
+          : <XCircle className="w-4 h-4 text-red-500" />}
+        <span className={`text-sm font-semibold ${isSuccess ? 'text-emerald-700' : 'text-red-600'}`}>
+          {txn.status === 'refunded' ? 'Payment Refunded' : isSuccess ? 'Payment Successful' : 'Payment Failed'}
+        </span>
+        {txn.status === 'refunded' && (
+          <span className="ml-auto text-xs text-gray-500">Refunded on {formatDate(txn.refundedAt || '')}</span>
+        )}
+      </div>
+
+      {/* Body */}
+      <div className="px-8 py-6 space-y-5">
+        {/* Amount */}
+        <div className="text-center py-4 border-b border-dashed border-gray-200">
+          <p className="text-gray-400 text-sm mb-1">Amount {txn.status === 'refunded' ? 'Refunded' : 'Charged'}</p>
+          <p className="text-4xl font-black text-gray-900">
+            {currency?.symbol}{txn.amount.toFixed(txn.currency === 'JPY' ? 0 : 2)}
+          </p>
+          <p className="text-gray-400 text-sm mt-1">{txn.currency} · ≈ ${txn.amountUSD.toFixed(2)} USD</p>
+        </div>
+
+        {/* Details Grid */}
+        <div className="space-y-3">
+          {[
+            { label: 'Transaction ID', value: txn.transactionId, mono: true },
+            { label: 'Date & Time', value: formatDate(txn.createdAt) },
+            { label: 'Payment Method', value: `${txn.method.charAt(0).toUpperCase() + txn.method.slice(1)}${txn.cardLast4 ? ` •••• ${txn.cardLast4}` : ''}` },
+            { label: 'Description', value: txn.description },
+            { label: 'Merchant', value: txn.merchantName },
+            { label: 'Customer Email', value: txn.customerEmail },
+            { label: 'Currency', value: `${currency?.flag} ${txn.currency} – ${currency?.name}` },
+          ].map(({ label, value, mono }) => (
+            <div key={label} className="flex justify-between py-2 border-b border-gray-50">
+              <span className="text-sm text-gray-500">{label}</span>
+              <span className={`text-sm font-medium text-gray-900 text-right max-w-[60%] ${mono ? 'font-mono text-xs text-violet-600' : ''}`}>
+                {value}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {/* Issued By */}
+        <div className="mt-4 p-4 bg-gray-50 rounded-xl">
+          <p className="text-xs text-gray-400 mb-1">Issued by</p>
+          <p className="font-semibold text-gray-700">{company || 'Your Company'}</p>
+          <p className="text-xs text-gray-400 mt-0.5">Processed via PayMock – Test Gateway</p>
+        </div>
+      </div>
+
+      {/* Footer */}
+      <div className="px-8 py-4 bg-gray-50 border-t border-gray-100 flex items-center justify-between">
+        <p className="text-xs text-gray-400">This is a test receipt generated by PayMock</p>
+        <p className="text-xs text-gray-400">{new Date().getFullYear()} © PayMock</p>
+      </div>
+    </div>
+  );
+};
+
+export const ReceiptsPage: React.FC = () => {
+  const { transactions } = usePaymentStore();
+  const { user } = useAuthStore();
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('success');
+  const [viewTxn, setViewTxn] = useState<Transaction | null>(null);
+  const receiptRef = useRef<HTMLDivElement>(null);
+
+  const filtered = transactions.filter(t => {
+    const q = search.toLowerCase();
+    const matchSearch = !q || t.transactionId.toLowerCase().includes(q) || t.customerEmail.toLowerCase().includes(q) || t.description.toLowerCase().includes(q);
+    const matchStatus = statusFilter === 'all' || t.status === statusFilter;
+    return matchSearch && matchStatus;
+  });
+
+  const handlePrint = () => {
+    const content = receiptRef.current?.innerHTML;
+    if (!content) return;
+    const win = window.open('', '_blank', 'width=600,height=800');
+    if (!win) { toast.error('Please allow popups to print receipts'); return; }
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <title>Payment Receipt – ${viewTxn?.transactionId}</title>
+          <style>
+            * { margin: 0; padding: 0; box-sizing: border-box; }
+            body { font-family: system-ui, sans-serif; }
+          </style>
+        </head>
+        <body>${content}</body>
+      </html>
+    `);
+    win.document.close();
+    win.print();
+  };
+
+  const handleDownloadCSV = () => {
+    const rows = [
+      ['Transaction ID', 'Amount', 'Currency', 'Method', 'Status', 'Customer', 'Merchant', 'Description', 'Date'],
+      ...filtered.map(t => [
+        t.transactionId, t.amount, t.currency, t.method, t.status,
+        t.customerEmail, t.merchantName, t.description, formatDate(t.createdAt)
+      ])
+    ];
+    const csv = rows.map(r => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'receipts.csv'; a.click();
+    URL.revokeObjectURL(url);
+    toast.success('Receipts exported as CSV!');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Stats */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        {[
+          { label: 'Total Receipts', value: transactions.length, icon: FileText, color: 'text-violet-600', bg: 'bg-violet-50 dark:bg-violet-900/20' },
+          { label: 'Successful', value: transactions.filter(t => t.status === 'success').length, icon: CheckCircle, color: 'text-emerald-600', bg: 'bg-emerald-50 dark:bg-emerald-900/20' },
+          { label: 'Failed', value: transactions.filter(t => t.status === 'failed').length, icon: XCircle, color: 'text-red-500', bg: 'bg-red-50 dark:bg-red-900/20' },
+          { label: 'Refunded', value: transactions.filter(t => t.status === 'refunded').length, icon: RotateCcw, color: 'text-gray-500', bg: 'bg-gray-100 dark:bg-gray-800' },
+        ].map(stat => (
+          <div key={stat.label} className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-700 p-5">
+            <div className="flex items-center gap-3">
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${stat.bg} ${stat.color}`}>
+                <stat.icon className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-2xl font-black text-gray-900 dark:text-white">{stat.value}</p>
+                <p className="text-xs text-gray-400">{stat.label}</p>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Filters */}
+      <div className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-700 p-4 flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-48">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+          <input
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder="Search receipts..."
+            className="w-full pl-9 pr-4 py-2 text-sm rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <Filter className="w-4 h-4 text-gray-400" />
+          <select
+            value={statusFilter}
+            onChange={e => setStatusFilter(e.target.value)}
+            className="text-sm border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-2 focus:ring-violet-500"
+          >
+            <option value="all">All Status</option>
+            <option value="success">Success</option>
+            <option value="failed">Failed</option>
+            <option value="refunded">Refunded</option>
+          </select>
+        </div>
+        <Button variant="outline" size="sm" icon={<Download className="w-4 h-4" />} onClick={handleDownloadCSV}>
+          Export CSV
+        </Button>
+        <span className="text-xs text-gray-400 ml-auto">{filtered.length} receipts</span>
+      </div>
+
+      {/* Receipt Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {filtered.map(txn => (
+          <div
+            key={txn.id}
+            className="bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-700 overflow-hidden hover:shadow-lg hover:-translate-y-0.5 transition-all"
+          >
+            {/* Card Top */}
+            <div className={`px-5 py-4 ${txn.status === 'success' ? 'bg-emerald-50 dark:bg-emerald-900/10' : txn.status === 'failed' ? 'bg-red-50 dark:bg-red-900/10' : 'bg-gray-50 dark:bg-gray-800'}`}>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <FileText className={`w-4 h-4 ${txn.status === 'success' ? 'text-emerald-600' : txn.status === 'failed' ? 'text-red-500' : 'text-gray-500'}`} />
+                  <span className="text-xs font-mono text-gray-500 dark:text-gray-400">
+                    {txn.transactionId.slice(-8)}
+                  </span>
+                </div>
+                <Badge variant={STATUS_VARIANT[txn.status]} size="sm" dot>{txn.status}</Badge>
+              </div>
+              <p className="text-2xl font-black text-gray-900 dark:text-white mt-2">
+                {formatCurrency(txn.amount, txn.currency)}
+              </p>
+            </div>
+
+            {/* Card Body */}
+            <div className="px-5 py-3 space-y-1.5 text-sm">
+              <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400">
+                <Building2 className="w-3.5 h-3.5 flex-shrink-0" />
+                <span className="truncate">{txn.merchantName}</span>
+              </div>
+              <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400">
+                <CreditCard className="w-3.5 h-3.5 flex-shrink-0" />
+                <span className="capitalize">{txn.method}{txn.cardLast4 ? ` •••• ${txn.cardLast4}` : ''}</span>
+              </div>
+              <div className="flex items-center gap-2 text-gray-600 dark:text-gray-400">
+                <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
+                <span className="truncate">{formatDate(txn.createdAt)}</span>
+              </div>
+            </div>
+
+            {/* Actions */}
+            <div className="px-5 pb-4 flex gap-2">
+              <Button
+                variant="outline"
+                size="xs"
+                icon={<Eye className="w-3.5 h-3.5" />}
+                onClick={() => setViewTxn(txn)}
+                className="flex-1"
+              >
+                View
+              </Button>
+              <Button
+                variant="secondary"
+                size="xs"
+                icon={<Download className="w-3.5 h-3.5" />}
+                onClick={() => { setViewTxn(txn); setTimeout(handlePrint, 500); }}
+                className="flex-1"
+              >
+                Print
+              </Button>
+            </div>
+          </div>
+        ))}
+
+        {filtered.length === 0 && (
+          <div className="col-span-3 text-center py-16 text-gray-400">
+            <FileText className="w-12 h-12 mx-auto mb-3 opacity-30" />
+            <p className="font-medium">No receipts found</p>
+            <p className="text-sm mt-1">Try a test payment to generate receipts</p>
+          </div>
+        )}
+      </div>
+
+      {/* Receipt Preview Modal */}
+      <Modal
+        isOpen={!!viewTxn}
+        onClose={() => setViewTxn(null)}
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setViewTxn(null)}>Close</Button>
+            <Button variant="secondary" size="sm" icon={<Printer className="w-4 h-4" />} onClick={handlePrint}>
+              Print
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Download className="w-4 h-4" />}
+              onClick={() => {
+                if (viewTxn) {
+                  copyToClipboard(viewTxn.transactionId);
+                  toast.success('Transaction ID copied for records');
+                }
+              }}
+            >
+              Copy ID
+            </Button>
+          </>
+        }
+      >
+        <div ref={receiptRef}>
+          {viewTxn && <Receipt txn={viewTxn} company={user?.company || 'PayMock Test'} userName={user?.name || ''} />}
+        </div>
+      </Modal>
+    </div>
+  );
+};
